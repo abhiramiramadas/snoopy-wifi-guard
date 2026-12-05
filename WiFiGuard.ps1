@@ -1429,6 +1429,7 @@ $script:VoiceLen    = 3500
 $script:VoiceClock  = [System.Diagnostics.Stopwatch]::StartNew()
 $script:Level       = 0.0
 $script:CharName    = ''
+$script:CharOpaque  = $false
 $script:CharImg     = $null
 $script:CharStream  = $null
 $script:CharDim     = $null
@@ -1649,20 +1650,32 @@ function Update-VoiceLevel {
 }
 
 # ---------------- character: your GIF (assets\<name>.gif) or the built-in dog
+# Finds the GIF for a character + alert kind:  <name>-<kind>.gif, then <name>.gif, then any <name>*.gif.
+function Resolve-CharacterGif {
+    param([string]$Name, [string]$Kind)
+    if (-not $Name -or $Name -eq 'default') { return $null }
+    $cands = @()
+    if ($Kind) { $cands += (Join-Path $AssetDir ($Name + '-' + $Kind + '.gif')) }
+    $cands += (Join-Path $AssetDir ($Name + '.gif'))
+    foreach ($c in $cands) { if (Test-Path $c) { return $c } }
+    $alt = @(Get-ChildItem -Path $AssetDir -Filter ($Name + '*.gif') -File -ErrorAction SilentlyContinue |
+             Where-Object { $_.BaseName -notmatch '-(new-device|slow-wifi|fast-wifi)$' } | Select-Object -First 1)
+    if ($alt.Count -gt 0) { return $alt[0].FullName }
+    return $null
+}
+
 function Update-Character {
+    param([string]$Kind = '')
     $name = [string]$Settings.character
     if (-not $name) { $name = 'default' }
-    if ($script:CharName -eq $name) { return }
-    $script:CharName = $name
+    $path = Resolve-CharacterGif $name $Kind
+    $key = $name + '|' + [string]$path
+    if ($script:CharName -eq $key) { return }
+    $script:CharName = $key
     if ($script:CharImg) { try { $script:CharImg.Dispose() } catch { }; $script:CharImg = $null }
     if ($script:CharStream) { try { $script:CharStream.Dispose() } catch { }; $script:CharStream = $null }
-    $script:CharFrames = 0; $script:CharFrame = -1
-    $path = Join-Path $AssetDir ($name + '.gif')
-    if (-not (Test-Path $path)) {
-        $alt = @(Get-ChildItem -Path $AssetDir -Filter ($name + '*.gif') -File -ErrorAction SilentlyContinue | Select-Object -First 1)
-        if ($alt.Count -gt 0) { $path = $alt[0].FullName }
-    }
-    if (-not (Test-Path $path)) { Write-Log "Character '$name': no gif, using the built-in dog"; return }
+    $script:CharFrames = 0; $script:CharFrame = -1; $script:CharOpaque = $false
+    if (-not $path) { Write-Log "Character '$name': no gif found, using the built-in dog"; return }
     try {
         $bytes = [IO.File]::ReadAllBytes($path)
         $script:CharStream = New-Object System.IO.MemoryStream (, $bytes)
@@ -1674,9 +1687,32 @@ function Update-Character {
             $b = $img.GetPropertyItem(0x5100).Value
             for ($i = 0; $i -lt $cnt; $i++) { $d = [BitConverter]::ToInt32($b, 4 * $i) * 10; if ($d -lt 20) { $d = 100 }; $delays.Add($d) }
         } catch { for ($i = 0; $i -lt $cnt; $i++) { $delays.Add(100) } }
+        try { $script:CharOpaque = ([Bitmap]$img).GetPixel(0, 0).A -gt 200 } catch { $script:CharOpaque = $false }
         $script:CharImg = $img; $script:CharDim = $dim; $script:CharFrames = $cnt; $script:CharDelays = $delays.ToArray()
-        Write-Log "Character '$name': loaded gif ($cnt frames)"
+        Write-Log ("Character gif: {0} ({1} frames, {2})" -f (Split-Path $path -Leaf), $cnt, $(if ($script:CharOpaque) { 'solid background, framed' } else { 'transparent' }))
     } catch { Write-Log "Character gif: $($_.Exception.Message)" 'WARN'; $script:CharImg = $null }
+}
+
+# Thought-bubble captions (Snoopy does not talk). Override with assets\<character>-captions.json
+function Get-Caption {
+    param([string]$Key)
+    $defaults = @{
+        'new-device' = 'Who is THAT on our Wi-Fi?'
+        'back'       = 'Hmm... you again?'
+        'slow-wifi'  = 'The Wi-Fi is crawling...'
+        'fast-wifi'  = 'Zoom! Nice speed!'
+    }
+    $ch = [string]$Settings.character
+    if ($ch -and $ch -ne 'default') {
+        $f = Join-Path $AssetDir ($ch + '-captions.json')
+        if (Test-Path $f) {
+            try {
+                $j = Get-Content $f -Raw | ConvertFrom-Json
+                if ($j.$Key) { return [string]$j.$Key }
+            } catch { Write-Log "Captions file: $($_.Exception.Message)" 'WARN' }
+        }
+    }
+    return [string]$defaults[$Key]
 }
 
 # Built-in original dog. Origin = bottom centre (feet). $level = how loud the voice is (0..1).
@@ -1731,8 +1767,19 @@ function Draw-Character {
             if ($idx -ne $script:CharFrame) { $script:CharImg.SelectActiveFrame($script:CharDim, $idx); $script:CharFrame = $idx }
         }
         $h = 112.0; $w = $h * $script:CharImg.Width / [double]$script:CharImg.Height
+        if ($w -gt 120) { $w = 120.0; $h = $w * $script:CharImg.Height / [double]$script:CharImg.Width }
         $g.InterpolationMode = [InterpolationMode]::HighQualityBicubic
-        $g.DrawImage($script:CharImg, [RectangleF]::new([single](-$w / 2), [single](-$h), [single]$w, [single]$h))
+        $dest = [RectangleF]::new([single](-$w / 2), [single](-$h), [single]$w, [single]$h)
+        if ($script:CharOpaque) {
+            $cp = New-RoundPath $dest.X $dest.Y $dest.Width $dest.Height 10
+            $g.SetClip($cp)
+            $g.DrawImage($script:CharImg, $dest)
+            $g.ResetClip()
+            $g.DrawPath($pBorder, $cp)
+            $cp.Dispose()
+        } else {
+            $g.DrawImage($script:CharImg, $dest)
+        }
     } else {
         Draw-Dog $g $level
     }
@@ -1756,6 +1803,16 @@ function Get-PopupButtons {
     return $list.ToArray()
 }
 
+function Draw-Bubble {
+    param($g, [string]$Text)
+    $bx = 202; $by = 4; $bw = 94; $bh = 46
+    $g.FillEllipse($bWhite, $bx, $by, $bw, $bh); $g.DrawEllipse($pDogLine, $bx, $by, $bw, $bh)
+    $g.FillEllipse($bWhite, 190, 52, 12, 9);  $g.DrawEllipse($pDogLine, 190, 52, 12, 9)
+    $g.FillEllipse($bWhite, 181, 63, 7, 6);   $g.DrawEllipse($pDogLine, 181, 63, 7, 6)
+    $r = [RectangleF]::new([single]($bx + 9), [single]($by + 5), [single]($bw - 18), [single]($bh - 10))
+    $g.DrawString($Text, $fTiny, $bDogDark, $r, $sfC)
+}
+
 function Draw-PopupContent {
     param($g)
     $spec = $script:PopupSpec
@@ -1771,6 +1828,7 @@ function Draw-PopupContent {
 
     # character standing on the card
     Draw-Character $g ($PopW / 2) ($PopCharH + 10) $script:Level
+    if ($spec.Caption) { Draw-Bubble $g ([string]$spec.Caption) }
 
     # title
     $tb = switch ([string]$spec.TitleKind) { 'warn' { $bWarn } 'good' { $bAccent } 'bad' { $bRed } default { $bText } }
@@ -1884,7 +1942,7 @@ function Show-PopupSpec {
         }
         $script:LastPopupAt = $now
         Initialize-Popup
-        Update-Character
+        Update-Character ([string]$Spec.Sound)
         $script:PopupSpec = $Spec
         $script:PopHover = $null
         $pt = Get-PopupPoint
@@ -1957,6 +2015,7 @@ function Show-AlertPopup {
     $spec = @{
         Action = 'device'; Data = $d; Sound = 'new-device'; Ttl = 20
         Title = $title; TitleKind = 'warn'; Big = $null; Lines = @($line1, $line2, $line3)
+        Caption = (Get-Caption $(if ($Kind -eq 'new') { 'new-device' } else { 'back' }))
         Buttons = @(@{ Id = 'mine'; Text = "It's mine"; Primary = $true }, @{ Id = 'block'; Text = 'Block...'; Primary = $false })
     }
     if ($IgnoreCooldown) { return (Show-PopupSpec $spec -IgnoreCooldown) }

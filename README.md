@@ -21,5 +21,12 @@ Put files in `assets/` (they are git-ignored on purpose):
 - `<name>.gif` (transparent background works best)
 - `<name>-new-device.mp3`, `<name>-slow-wifi.mp3`, `<name>-fast-wifi.mp3` (optional; `.wav` also works)
 
+Alert-specific GIFs are optional: `<name>-new-device.gif`, `<name>-slow-wifi.gif`, `<name>-fast-wifi.gif` (falls back to `<name>.gif`). GIFs with a solid background are shown in a rounded frame.
+
+Characters speak through a thought bubble. Override the text with `assets/<name>-captions.json`:
+```json
+{ "new-device": "Who is THAT?", "back": "You again?", "slow-wifi": "So slow...", "fast-wifi": "Zoom!" }
+```
+
 Then set `"character": "<name>"` in `MonitorData\settings.json` (a Settings window comes in a later part).
 Without files, an original built-in dog and generated placeholder sounds are used.
