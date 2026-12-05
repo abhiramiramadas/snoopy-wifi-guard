@@ -1,0 +1,10 @@
+# Personal data: Wi-Fi name, device MAC addresses, logs, settings
+MonitorData/
+
+# Your own characters and sounds (GIFs of third-party characters are copyrighted)
+assets/*.gif
+assets/*.mp3
+assets/*.wav
+assets/*.env.json
+assets/ffmpeg.exe
+ffmpeg.exe
